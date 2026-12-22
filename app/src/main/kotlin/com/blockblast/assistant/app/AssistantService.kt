@@ -123,6 +123,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
     private var lostSince = 0L
     private var lastMoveAt = 0L
     private var dragFailures = 0
+    private var planned: Recommendation? = null // rest of the sequence from the last search, not yet placed
+    private var plannedBoard = 0L // the board it expects to start from
     private var aimDx = 0f // finger correction that lined up the last drop; the next drag starts from it
     private var aimDy = 0f
     @Volatile private var emergency = false
@@ -388,9 +390,27 @@ class AssistantService : Service(), OverlayController.Callbacks {
         verified = state
         changeStart = 0L; stableTicks = 0
         baseline = null
+        if (usePlan(state)) return
         AssistantState.update { it.copy(lastTransition = "state verified; searching") }
         say("Board verified. Searching moves...")
         startSolve(state)
+    }
+
+    /** Autoplay: carry on with the already planned moves if the board and the remaining pieces are exactly as predicted. */
+    private suspend fun usePlan(state: VerifiedState): Boolean {
+        val next = planned ?: return false
+        planned = null
+        if (mode != Mode.AUTOPLAY || run != RunState.RUNNING || state.boardBits != plannedBoard) return false
+        // Same shapes, same number of each. A new set of blocks fails this and is searched afresh.
+        if (state.pieces.groupingBy { it }.eachCount() != next.sequence.map { it.piece }.groupingBy { it }.eachCount()) return false
+        val move = next.move.copy(pieceIndex = state.pieces.indexOf(next.move.piece))
+        solveToken?.cancel(); solveJob?.cancel()
+        recs = listOf(next.copy(move = move))
+        recIndex = 0
+        AssistantState.update { it.copy(lastTransition = "state verified; following the plan", recommendationCount = 1) }
+        showCurrent()
+        baselineDueAt = SystemClock.elapsedRealtime() + 400L
+        return true
     }
 
     // ---- solving ---------------------------------------------------------------------------------------------------
@@ -482,6 +502,11 @@ class AssistantService : Service(), OverlayController.Callbacks {
         pending = PendingMove(rec.move, rec.move.piece, Board.ofBits(state.boardBits), expected, state.geometry.cellSize)
         solveToken?.cancel()
         lastMoveAt = now
+        val rest = rec.sequence.drop(1)
+        planned = rest.firstOrNull()?.let {
+            Recommendation(1, it, rest, rec.heuristicScore, it.rowsCleared + it.colsCleared, "planned with the previous move")
+        }
+        plannedBoard = expected.bits
         say("Autoplay: moving piece ${rec.move.pieceIndex + 1} to column ${rec.move.x + 1}, row ${rec.move.y + 1}...")
         withContext(Dispatchers.Main) { overlay?.clearHighlights() }
         if (emergency) { pending = null; return }
@@ -491,7 +516,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
                 pending = null
                 dragFailures++
                 aimDx = 0f; aimDy = 0f
-                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v8: $dragNote]")
+                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v9: $dragNote]")
                 else say("Could not line the piece up with its target; the drag was cancelled safely. Retrying.", Severity.WARNING)
                 return
             }
@@ -693,7 +718,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
                 else -> {
                     if (!AutoplayAccessibilityService.isEnabled) { say("Enable the accessibility input service first (Android Settings > Accessibility).", Severity.ERROR); return@launch }
                     emergency = false
-                    moveCount = 0; mismatches = 0; notAccepted = 0; dragFailures = 0; lostSince = 0L; aimDx = 0f; aimDy = 0f
+                    moveCount = 0; mismatches = 0; notAccepted = 0; dragFailures = 0; lostSince = 0L; aimDx = 0f; aimDy = 0f; planned = null
                     run = RunState.RUNNING
                     scanMode = ScanMode.SCANNING; tracker.reset(); scanDelayMs = 100L
                     say("Autoplay running. It only moves on a verified Good reading and stops by itself if recognition is doubtful.", Severity.WARNING)
