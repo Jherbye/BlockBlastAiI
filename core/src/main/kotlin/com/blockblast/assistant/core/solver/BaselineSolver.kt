@@ -45,7 +45,7 @@ data class SearchResult(
 
 /**
  * Stage B baseline: exhaustive depth-first search over every ordering and placement of the visible pieces,
- * with no pruning or caching. It exists to be correct and to be the reference for later optimizations.
+ * with no pruning; repeated positions are solved once (same results, less work).
  *
  * Every legal first move is always returned, even when the budget expires or the search is cancelled;
  * in that case unexplored continuations are scored by evaluating the board as it stands.
@@ -65,6 +65,8 @@ class BaselineSolver(
         return Run(board, pieces, budget, token).execute()
     }
 
+    private data class Key(val bits: Long, val remaining: Int, val lines: Int)
+
     private class Outcome(val value: Double, val moves: List<Move>)
 
     private inner class Run(
@@ -76,6 +78,8 @@ class BaselineSolver(
         private var nodes = 0L
         private var stopped = false
         private var cancelled = false
+        /** Different move orders often reach the same position; solve each one once. */
+        private val seen = HashMap<Key, Outcome>()
         private val startNs = System.nanoTime()
         private val deadlineNs: Long? = budget.maxMillis?.let { startNs + it * 1_000_000L }
 
@@ -120,6 +124,8 @@ class BaselineSolver(
             if (remaining.isEmpty() || shouldStop()) {
                 return Outcome(evaluator.evaluate(b, lines, 0), emptyList())
             }
+            val key = Key(b.bits, remaining.fold(0) { m, i -> m or (1 shl i) }, lines)
+            seen[key]?.let { return it }
             nodes++
             var best: Outcome? = null
             val tried = ArrayList<Piece>()
@@ -141,7 +147,9 @@ class BaselineSolver(
                 }
             }
             // No remaining piece can be placed: genuine dead end, penalised per unplaced piece.
-            return best ?: Outcome(evaluator.evaluate(b, lines, remaining.size), emptyList())
+            val outcome = best ?: Outcome(evaluator.evaluate(b, lines, remaining.size), emptyList())
+            if (!stopped) seen[key] = outcome // never keep a result from a cut-off branch
+            return outcome
         }
     }
 }

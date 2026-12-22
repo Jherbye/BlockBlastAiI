@@ -123,6 +123,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
     private var lostSince = 0L
     private var lastMoveAt = 0L
     private var dragFailures = 0
+    private var aimDx = 0f // finger correction that lined up the last drop; the next drag starts from it
+    private var aimDy = 0f
     @Volatile private var emergency = false
 
     // ---- written from the main thread ----
@@ -308,7 +310,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
         publishRecognition(result)
         when (val st = tracker.offer(result)) {
             is Stability.Verified -> { lostSince = 0L; onVerified(st.state) }
-            is Stability.Pending -> { scanDelayMs = 450L }
+            is Stability.Pending -> { scanDelayMs = 200L }
             is Stability.Rejected -> {
                 scanDelayMs = minOf(4000L, maxOf(900L, (scanDelayMs * 1.5).toLong()))
                 if (run == RunState.RUNNING) {
@@ -470,8 +472,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
         val wantY = state.geometry.top + (rec.move.y + shape.height / 2f) * s
         val plan = DragPlan(
             grab.x, grab.y,
-            grab.x + (wantX - trayX) / DRAG_GAIN,
-            grab.y + (wantY - trayY + LIFT_CELLS * s) / DRAG_GAIN,
+            grab.x + (wantX - trayX) / DRAG_GAIN + aimDx,
+            grab.y + (wantY - trayY + LIFT_CELLS * s) / DRAG_GAIN + aimDy,
         )
         if (!planInsideScreen(plan)) { attention("Autoplay stopped: the drag would leave the screen. Recalibrate the board (Cal)."); return }
         val clear = withContext(Dispatchers.Main) { overlay?.panelOverlaps(pathBounds(plan)) != true }
@@ -488,7 +490,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
             DragOutcome.CANCELLED -> {
                 pending = null
                 dragFailures++
-                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v7: $dragNote]")
+                aimDx = 0f; aimDy = 0f
+                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v8: $dragNote]")
                 else say("Could not line the piece up with its target; the drag was cancelled safely. Retrying.", Severity.WARNING)
                 return
             }
@@ -503,7 +506,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
         delay(SETTLE_AFTER_MOVE_MS) // let the game finish its animation before reading it again
         tracker.reset()
         scanMode = ScanMode.SCANNING
-        scanDelayMs = 300L
+        scanDelayMs = 100L
     }
 
     private var userConfirmed = false
@@ -533,8 +536,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
         cap.drain()
         if (!awaitStroke { cb -> svc.moveTo(x + WIGGLE_PX, y, WIGGLE_MS, true, cb) }) return null
         if (!awaitStroke { cb -> svc.moveTo(x, y, WIGGLE_MS, true, cb) }) return null
-        for (i in 0 until 8) {
-            delay(100)
+        for (i in 0 until 27) {
+            delay(30)
             cap.latestFrame()?.let { return it }
         }
         return null
@@ -598,6 +601,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
             return cancel()
         }
         AssistantState.log("aligned; releasing")
+        aimDx = (aimDx + fx - plan.toX).coerceIn(-g.cellSize, g.cellSize)
+        aimDy = (aimDy + fy - plan.toY).coerceIn(-g.cellSize, g.cellSize)
         return if (awaitStroke { cb -> svc.moveTo(fx, fy, RELEASE_MS, false, cb) }) DragOutcome.RELEASED else DragOutcome.FAILED
     }
 
@@ -688,7 +693,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
                 else -> {
                     if (!AutoplayAccessibilityService.isEnabled) { say("Enable the accessibility input service first (Android Settings > Accessibility).", Severity.ERROR); return@launch }
                     emergency = false
-                    moveCount = 0; mismatches = 0; notAccepted = 0; dragFailures = 0; lostSince = 0L
+                    moveCount = 0; mismatches = 0; notAccepted = 0; dragFailures = 0; lostSince = 0L; aimDx = 0f; aimDy = 0f
                     run = RunState.RUNNING
                     scanMode = ScanMode.SCANNING; tracker.reset(); scanDelayMs = 100L
                     say("Autoplay running. It only moves on a verified Good reading and stops by itself if recognition is doubtful.", Severity.WARNING)
@@ -832,13 +837,13 @@ class AssistantService : Service(), OverlayController.Callbacks {
         const val EXTRA_DATA = "projection_data"
         private const val CHANNEL_ID = "assistant"
         private const val NOTIF_ID = 1
-        private const val WATCH_MS = 350L
-        private const val HIDE_SETTLE_MS = 220L
+        private const val WATCH_MS = 150L
+        private const val HIDE_SETTLE_MS = 140L
         private const val CHANGE_MIN = 4
         private const val MESSAGE_COOLDOWN_MS = 1500L
         private const val RECOVERY_WINDOW_MS = 12_000L
         private const val MIN_MOVE_GAP_MS = 700L
-        private const val SETTLE_AFTER_MOVE_MS = 1300L
+        private const val SETTLE_AFTER_MOVE_MS = 700L
         private const val MAX_DRAG_FAILURES = 6
         private const val DRAG_GAIN = 1.3f
         private const val LIFT_CELLS = 2.3f
@@ -846,11 +851,11 @@ class AssistantService : Service(), OverlayController.Callbacks {
         private const val NUDGE_GAIN = 0.7f
         private const val ALIGN_CELLS = 0.4
         private const val WIGGLE_PX = 4f
-        private const val WIGGLE_MS = 60L
-        private const val PRESS_MS = 160L
-        private const val APPROACH_MS = 450L
-        private const val HOVER_SETTLE_MS = 250L
-        private const val NUDGE_MS = 250L
-        private const val RELEASE_MS = 120L
+        private const val WIGGLE_MS = 40L
+        private const val PRESS_MS = 120L
+        private const val APPROACH_MS = 250L
+        private const val HOVER_SETTLE_MS = 100L
+        private const val NUDGE_MS = 140L
+        private const val RELEASE_MS = 60L
     }
 }

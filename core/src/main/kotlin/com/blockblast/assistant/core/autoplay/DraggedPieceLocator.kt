@@ -41,7 +41,14 @@ object DraggedPieceLocator {
         val bevel = (0.42 * s).toInt()
         // groups of neighbouring matches: [sum of left, sum of top, count, first left, first top]
         val groups = ArrayList<IntArray>()
-        for (top in 0 until now.height step 4) for (left in 0 until now.width step 4) {
+        // only scan where an accepted match could start (same 4 px grid as a full-screen scan)
+        val halfW = piece.width * s / 2
+        val halfH = piece.height * s / 2
+        fun grid(v: Double) = (v.toInt() / 4 * 4).coerceAtLeast(0)
+        val pad = maxDistance + 0.3 * s
+        val lastTop = min(now.height - 1, (expectedY - halfH + pad).toInt())
+        val lastLeft = min(now.width - 1, (expectedX - halfW + pad).toInt())
+        for (top in grid(expectedY - halfH - pad)..lastTop step 4) for (left in grid(expectedX - halfW - pad)..lastLeft step 4) {
             var good = true
             for (c in piece.cells) {
                 val x = (left + (c.x + 0.5) * s).toInt()
