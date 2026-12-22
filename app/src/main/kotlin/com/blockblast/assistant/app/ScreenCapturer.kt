@@ -21,7 +21,7 @@ class ScreenCapturer(
     private val dpi: Int,
     handler: Handler,
 ) {
-    private var reader: ImageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+    private var reader: ImageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
     private var display: VirtualDisplay? = null
     private var cached: PixelFrame? = null
 
@@ -51,11 +51,18 @@ class ScreenCapturer(
         cached = null
     }
 
+    /** Throw away queued frames. A full queue keeps OLD frames and drops new ones. */
+    @Synchronized
+    fun drain() {
+        for (i in 0 until 4) (reader.acquireLatestImage() ?: break).close()
+        cached = null
+    }
+
     /** Android 14+ forbids creating a second VirtualDisplay from one projection, so resize the existing one. */
     @Synchronized
     fun resize(width: Int, height: Int) {
         val old = reader
-        val fresh = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        val fresh = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
         display?.resize(width, height, dpi)
         display?.surface = fresh.surface
         reader = fresh

@@ -475,7 +475,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
             DragOutcome.CANCELLED -> {
                 pending = null
                 dragFailures++
-                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time).")
+                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v3: $dragNote]")
                 else say("Could not line the piece up with its target; the drag was cancelled safely. Retrying.", Severity.WARNING)
                 return
             }
@@ -494,6 +494,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
     }
 
     private var userConfirmed = false
+    private var dragNote = "no screen frame"
 
     private fun planInsideScreen(p: DragPlan): Boolean {
         val (w, h, _) = displayInfo()
@@ -512,7 +513,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
 
     private suspend fun freshFrame(): PixelFrame? {
         val cap = capturer ?: return null
-        cap.invalidate()
+        cap.drain()
         for (i in 0 until 8) {
             delay(100)
             cap.latestFrame()?.let { return it }
@@ -544,6 +545,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
         val wantX = g.left + (rec.move.x + piece.width / 2.0) * s
         val wantY = g.top + (rec.move.y + piece.height / 2.0) * s
         var aligned = false
+        dragNote = "no screen frame"
         var measured = false
         for (iteration in 0 until 6) {
             if (emergency || run != RunState.RUNNING) return cancel()
@@ -553,10 +555,11 @@ class AssistantService : Service(), OverlayController.Callbacks {
             val found = rgb?.let { DraggedPieceLocator.locateBlocks(before, now, piece, s, it, fx, fy) } ?: DraggedPieceLocator.locate(
                 before, now, piece, listOf(s, trayCell), fx, fy,
                 grab.x, grab.y, (0.8 * maxOf(piece.width, piece.height) * trayCell + trayCell).toFloat(), (6.0 * s).toFloat(),
-            ) ?: break
+            ) ?: run { dragNote = "piece not found"; null } ?: break
             measured = true
             val errX = (wantX - found.centerX).toFloat()
             val errY = (wantY - found.centerY).toFloat()
+            dragNote = "off by ${errX.toInt()}, ${errY.toInt()} px"
             AssistantState.log("hover ${iteration + 1}: piece is (${errX.toInt()}, ${errY.toInt()}) px from its target")
             if (kotlin.math.abs(errX) < 0.3 * s && kotlin.math.abs(errY) < 0.3 * s) { aligned = true; break }
             // damped: the game may move the piece faster than the finger, so a full correction overshoots
