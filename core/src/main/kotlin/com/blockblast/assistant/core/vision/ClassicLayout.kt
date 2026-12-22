@@ -20,9 +20,8 @@ object ClassicLayout {
 
     fun read(frame: PixelFrame): RecognitionResult? {
         if (frame.width != 1080 || frame.height != 2400) return null
-        // the yellow crown is on every game screen and is dimmed or hidden by dialogs
-        val crown = frame.pixel(99, 215)
-        if (Px.r(crown) < 200 || Px.g(crown) < 140 || Px.b(crown) > 90) return null
+        // the light gear button is on every game screen, is dimmed by dialogs and is not under the assistant panel
+        if (Px.luma(frame.pixel(976, 183)) < 170) return null
 
         val colors = IntArray(64) { mean(frame, px(it % 8 + 0.5f), py(it / 8 + 0.5f), 18) }
         val empty = colors.minByOrNull { Px.luma(it) } ?: return null

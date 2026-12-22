@@ -549,7 +549,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
             if (emergency || run != RunState.RUNNING) return cancel()
             delay(HOVER_SETTLE_MS)
             val now = freshFrame() ?: break
-            val found = DraggedPieceLocator.locate(
+            val rgb = lastResult?.pieces?.pieces?.firstOrNull { it.piece == piece }?.rgb
+            val found = rgb?.let { DraggedPieceLocator.locateBlocks(before, now, piece, s, it, fx, fy) } ?: DraggedPieceLocator.locate(
                 before, now, piece, listOf(s, trayCell), fx, fy,
                 grab.x, grab.y, (0.8 * maxOf(piece.width, piece.height) * trayCell + trayCell).toFloat(), (6.0 * s).toFloat(),
             ) ?: break
