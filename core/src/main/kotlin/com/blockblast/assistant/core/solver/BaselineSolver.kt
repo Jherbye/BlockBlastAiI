@@ -2,6 +2,7 @@ package com.blockblast.assistant.core.solver
 
 import com.blockblast.assistant.core.model.Board
 import com.blockblast.assistant.core.model.Piece
+import com.blockblast.assistant.core.rules.Placement
 import com.blockblast.assistant.core.rules.RulesEngine
 
 class CancellationToken {
@@ -44,30 +45,42 @@ data class SearchResult(
 )
 
 /**
- * Combo-first ranking. Each tier outweighs everything below it:
- *  1. every piece still fits (EvalWeights.unplacedPiece),
- *  2. the streak never reaches [STREAK_LIMIT] placements without a clear,
- *  3. the tray does not end with only one placement left to save the streak,
- *  4. the first move breaks a line,
- *  5. rows/columns are left nearly full for the next tray,
- *  6. multi-line clears,
- *  7. board shape.
+ * Combo-only ranking, in order of weight:
+ *  1. every visible piece still fits (EvalWeights.unplacedPiece),
+ *  2. the combo is never dropped (no [STREAK_LIMIT] placements in a row without a clear),
+ *  3. more clearing placements, and a good chance the NEXT pieces can keep the combo going,
+ *  4. room for whatever shape comes next,
+ *  5. board shape, only to separate near-equal positions.
+ * Multi-line clears get a small bonus only: two separate clears extend a combo further than one double.
+ * A clear may be held back for a later piece in the same tray when that leaves a longer window.
  */
 private const val STREAK_LIMIT = 3
 private const val BROKEN = -1e11
-private const val ON_THE_EDGE = -1e10
-private const val CLEAR_NOW = 1e9
-private const val READY_LINE = 1e6
-private const val MULTI_LINE = 1e4
+private const val PER_CLEAR = 2.5e9
+private const val PER_EXTRA_LINE = 3e7
+private const val KEEP_GOING = 3e9
+private const val ROOM = 2e9
+/** Per placement still left before the combo drops. */
+private const val WINDOW = 5e8
+private const val SHAPE = 1e6
+/** Keeps a move the budget never finished exploring below the ones that were checked. */
+private const val UNSEARCHED = -5e10
 
 private fun gapAfter(gap: Int, lines: Int): Int = if (lines > 0) 0 else minOf(gap + 1, STREAK_LIMIT)
 
-private fun moveValue(gap: Int, lines: Int): Double =
-    (if (lines == 0 && gap == STREAK_LIMIT - 1) BROKEN else 0.0) + MULTI_LINE * lines * lines
+private fun moveValue(gap: Int, lines: Int): Double = when {
+    lines > 0 -> PER_CLEAR + PER_EXTRA_LINE * (lines - 1)
+    gap == STREAK_LIMIT - 1 -> BROKEN
+    else -> 0.0
+}
 
 private fun endValue(board: Board, gap: Int): Double {
-    val ready = (Board.ROW_MASKS + Board.COL_MASKS).count { java.lang.Long.bitCount(board.bits and it) >= 6 }
-    return (if (gap >= STREAK_LIMIT - 1) ON_THE_EDGE else 0.0) + READY_LINE * minOf(ready, 3)
+    val outlook = ComboOutlook.of(board)
+    // Rough chance of another clear in time: each placement left in the window is a try with up to 3 pieces.
+    // A combo already lost counts as a fresh window for starting the next one.
+    val tries = 3 * (if (gap >= STREAK_LIMIT) STREAK_LIMIT else STREAK_LIMIT - gap)
+    val keepGoing = 1.0 - Math.pow(1.0 - outlook.clearing, tries.toDouble())
+    return WINDOW * (STREAK_LIMIT - gap) + KEEP_GOING * keepGoing + ROOM * outlook.fitting * outlook.fitting
 }
 
 /**
@@ -110,6 +123,7 @@ class BaselineSolver(
         private var cancelled = false
         /** Different move orders often reach the same position; solve each one once. */
         private val seen = HashMap<Key, Outcome>()
+        private val leaves = HashMap<Key, Double>()
         private val startNs = System.nanoTime()
         private val deadlineNs: Long? = budget.maxMillis?.let { startNs + it * 1_000_000L }
 
@@ -121,12 +135,11 @@ class BaselineSolver(
                 if (tried.contains(piece)) continue
                 tried.add(piece)
                 val rest = pieces.indices.filter { it != i }
-                for (pl in rules.legalPlacements(board, piece)) {
+                for (pl in promisingFirst(board, piece)) {
                     val r = rules.place(board, piece, pl.x, pl.y) ?: continue
                     val move = Move(i, piece, pl.x, pl.y, r.rowsCleared, r.colsCleared)
                     val tail = dfs(r.board, rest, gapAfter(startGap, r.linesCleared))
-                    val clearNow = if (r.linesCleared > 0) CLEAR_NOW else 0.0
-                    val value = clearNow + moveValue(startGap, r.linesCleared) + tail.value
+                    val value = moveValue(startGap, r.linesCleared) + tail.value
                     ranked.add(RankedMove(move, listOf(move) + tail.moves, value))
                 }
             }
@@ -139,6 +152,23 @@ class BaselineSolver(
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
             return SearchResult(ranked, nodes, completed = !stopped, cancelled = cancelled, elapsedMillis = elapsedMs)
         }
+
+        /** Placements that clear, then those that fill busy lines, so a cut-off search has seen the likely ones. */
+        private fun promisingFirst(b: Board, piece: Piece): List<Placement> =
+            rules.legalPlacements(b, piece).sortedByDescending { pl ->
+                val mask = piece.maskAt(pl.x, pl.y)
+                val placed = b.bits or mask
+                var score = 0
+                for (line in Board.ROW_MASKS + Board.COL_MASKS) {
+                    if ((line and mask) == 0L) continue
+                    val filled = java.lang.Long.bitCount(placed and line)
+                    score += if (filled == Board.SIZE) 1000 else filled
+                }
+                score
+            }
+
+        private fun leafValue(b: Board, gap: Int): Double =
+            leaves.getOrPut(Key(b.bits, 0, gap)) { SHAPE * evaluator.evaluate(b, 0, 0) + endValue(b, gap) }
 
         private fun shouldStop(): Boolean {
             if (stopped) return true
@@ -154,7 +184,8 @@ class BaselineSolver(
 
         private fun dfs(b: Board, remaining: List<Int>, gap: Int): Outcome {
             if (remaining.isEmpty() || shouldStop()) {
-                return Outcome(evaluator.evaluate(b, 0, 0) + endValue(b, gap), emptyList())
+                val unsearched = if (remaining.isEmpty()) 0.0 else UNSEARCHED
+                return Outcome(leafValue(b, gap) + unsearched, emptyList())
             }
             val key = Key(b.bits, remaining.fold(0) { m, i -> m or (1 shl i) }, gap)
             seen[key]?.let { return it }
@@ -165,7 +196,7 @@ class BaselineSolver(
                 val piece = pieces[idx]
                 if (tried.contains(piece)) continue
                 tried.add(piece)
-                val placements = rules.legalPlacements(b, piece)
+                val placements = promisingFirst(b, piece)
                 if (placements.isEmpty()) continue
                 val rest = remaining.filter { it != idx }
                 for (pl in placements) {
@@ -180,7 +211,9 @@ class BaselineSolver(
                 }
             }
             // No remaining piece can be placed: genuine dead end, penalised per unplaced piece.
-            val outcome = best ?: Outcome(evaluator.evaluate(b, 0, remaining.size) + endValue(b, gap), emptyList())
+            val outcome = best
+                ?: Outcome(SHAPE * evaluator.evaluate(b, 0, 0) + endValue(b, gap) +
+                    evaluator.weights.unplacedPiece * remaining.size, emptyList())
             if (!stopped) seen[key] = outcome // never keep a result from a cut-off branch
             return outcome
         }

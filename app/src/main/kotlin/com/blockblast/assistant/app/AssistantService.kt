@@ -439,7 +439,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
         val token = CancellationToken()
         solveToken = token
         val board = Board.ofBits(state.boardBits)
-        val budget = SearchBudget(maxNodes = 200_000L, maxMillis = settings.searchMillis.toLong())
+        val budget = SearchBudget(maxNodes = 2_000_000L, maxMillis = settings.searchMillis.toLong())
         val gap = sinceClear
         solveJob = scope.launch(Dispatchers.Default) {
             val result = solver.search(board, state.pieces, budget, token, gap)

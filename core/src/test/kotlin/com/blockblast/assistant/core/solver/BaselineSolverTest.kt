@@ -87,7 +87,13 @@ class BaselineSolverTest {
     @Test fun clearingMoveOutranksPlainPlacement() {
         val board = Board.fromRows("######..", *Array(7) { "........" })
         val best = solver.search(board, listOf(dot, domino), deterministic).ranked.first()
-        assertEquals(1, best.first.pieceIndex)
+        // The clear may be held for the second piece, but it must happen in this tray.
+        assertEquals(1, best.sequence.sumOf { it.rowsCleared })
+    }
+
+    @Test fun neverDropsTheComboWhenAClearIsAvailable() {
+        val board = Board.fromRows("######..", *Array(7) { "........" })
+        val best = solver.search(board, listOf(domino), deterministic, sinceClear = 2).ranked.first()
         assertEquals(1, best.first.rowsCleared)
     }
 

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- v10: combo-only solver. Scores whether likely next shapes can keep the combo going, no longer forces an immediate clear, and ranks unfinished search branches below checked ones. Uncompiled.
 - v9: autoplay searches once per set of blocks and follows that plan while the board and pieces match the prediction.
 - v8: faster autoplay (shorter waits, remembered finger correction, smaller piece search area, solver reuses repeated positions).
 - v7: drag finder ignores line-clear preview repaints (needs most samples changed) and places far from where the finger should be drawing the piece.
