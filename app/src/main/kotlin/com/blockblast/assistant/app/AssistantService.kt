@@ -314,8 +314,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
                 if (run == RunState.RUNNING) {
                     val now = SystemClock.elapsedRealtime()
                     if (lostSince == 0L) lostSince = now
-                    if (now - lostSince > RECOVERY_WINDOW_MS) attention("Autoplay stopped: the screen could not be read for ${RECOVERY_WINDOW_MS / 1000} s. Check it, tap Fix if needed, then Resume.")
-                    else say("Autoplay waiting: recognition is temporarily uncertain...", Severity.WARNING)
+                    // keep waiting (ads, animations, combo text); autoplay resumes by itself, never moves while unsure
+                    if (now - lostSince > RECOVERY_WINDOW_MS) say("Autoplay waiting for the game screen. It resumes by itself.", Severity.WARNING)
                 } else {
                     clearHighlightsOnMain()
                     explainRejection(result)
@@ -451,7 +451,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
         val now = SystemClock.elapsedRealtime()
         if (now - lastMoveAt < MIN_MOVE_GAP_MS) return
         val res = lastResult
-        if (res != null && !res.ok && !userConfirmed) { attention("Autoplay stopped: recognition is not confident. Tap Fix, then Resume."); return }
+        if (res != null && !res.ok && !userConfirmed) { tracker.reset(); scanMode = ScanMode.SCANNING; scanDelayMs = 400L; return }
         val svc = AutoplayAccessibilityService.instance
         if (svc == null) { attention("Autoplay stopped: the accessibility input service is off. Enable it in Android Settings > Accessibility."); return }
         val rec = recs.first()
@@ -475,7 +475,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
             DragOutcome.CANCELLED -> {
                 pending = null
                 dragFailures++
-                if (dragFailures >= 3) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target 3 times (cancelled safely each time).")
+                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time).")
                 else say("Could not line the piece up with its target; the drag was cancelled safely. Retrying.", Severity.WARNING)
                 return
             }
@@ -545,7 +545,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
         val wantY = g.top + (rec.move.y + piece.height / 2.0) * s
         var aligned = false
         var measured = false
-        for (iteration in 0 until 4) {
+        for (iteration in 0 until 6) {
             if (emergency || run != RunState.RUNNING) return cancel()
             delay(HOVER_SETTLE_MS)
             val now = freshFrame() ?: break
@@ -557,9 +557,10 @@ class AssistantService : Service(), OverlayController.Callbacks {
             val errX = (wantX - found.centerX).toFloat()
             val errY = (wantY - found.centerY).toFloat()
             AssistantState.log("hover ${iteration + 1}: piece is (${errX.toInt()}, ${errY.toInt()}) px from its target")
-            if (kotlin.math.abs(errX) < 0.2 * s && kotlin.math.abs(errY) < 0.2 * s) { aligned = true; break }
-            fx += errX
-            fy += errY
+            if (kotlin.math.abs(errX) < 0.3 * s && kotlin.math.abs(errY) < 0.3 * s) { aligned = true; break }
+            // damped: the game may move the piece faster than the finger, so a full correction overshoots
+            fx += NUDGE_GAIN * errX
+            fy += NUDGE_GAIN * errY
             if (!awaitStroke { cb -> svc.moveTo(fx, fy, NUDGE_MS, true, cb) }) return DragOutcome.FAILED
         }
         if (!aligned) {
@@ -605,8 +606,10 @@ class AssistantService : Service(), OverlayController.Callbacks {
                 return true
             }
             else -> {
-                val diff = java.lang.Long.bitCount(now.boardBits xor pm.expected.bits)
-                attention("Autoplay stopped: $diff cell(s) differ from what the move should produce. Tap Fix to check the board, then Resume.")
+                // the reading is confident and re-checked: trust the real board and solve again from it
+                mismatches++
+                if (mismatches >= 3) attention("Autoplay stopped: 3 moves in a row did not match the prediction.")
+                else say("Board differs from the prediction; continuing from the real board.", Severity.WARNING)
             }
         }
         return false
@@ -808,6 +811,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
         private const val RECOVERY_WINDOW_MS = 12_000L
         private const val MIN_MOVE_GAP_MS = 700L
         private const val SETTLE_AFTER_MOVE_MS = 1300L
+        private const val MAX_DRAG_FAILURES = 6
+        private const val NUDGE_GAIN = 0.7f
         private const val PRESS_MS = 160L
         private const val APPROACH_MS = 450L
         private const val HOVER_SETTLE_MS = 250L

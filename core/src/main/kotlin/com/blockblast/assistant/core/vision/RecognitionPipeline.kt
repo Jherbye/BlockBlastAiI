@@ -68,6 +68,7 @@ class RecognitionPipeline(
 
     fun recognize(frame: PixelFrame, manual: BoardGeometry? = null): RecognitionResult {
         val notes = ArrayList<String>()
+        ClassicLayout.read(frame)?.let { return it }
         var attempt = 0
         while (true) {
             attempt++
