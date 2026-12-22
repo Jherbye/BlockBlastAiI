@@ -83,4 +83,18 @@ class BaselineSolverTest {
         assertEquals(a.ranked, b.ranked)
         assertEquals(a.nodesExplored, b.nodesExplored)
     }
+
+    @Test fun clearingMoveOutranksPlainPlacement() {
+        val board = Board.fromRows("######..", *Array(7) { "........" })
+        val best = solver.search(board, listOf(dot, domino), deterministic).ranked.first()
+        assertEquals(1, best.first.pieceIndex)
+        assertEquals(1, best.first.rowsCleared)
+    }
+
+    @Test fun prefersMultiLineClear() {
+        val board = Board.fromRows(".#######", ".#######", *Array(6) { "#......." })
+        val vertical = Piece.parse("#", "#")
+        val best = solver.search(board, listOf(vertical), deterministic).ranked.first()
+        assertTrue(best.first.rowsCleared + best.first.colsCleared >= 2)
+    }
 }

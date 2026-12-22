@@ -18,7 +18,6 @@ object Recommender {
             val why = buildString {
                 append("clears $lines line(s) now")
                 if (seqLines > lines) append(", $seqLines over the best sequence found")
-                append("; heuristic ${"%.1f".format(r.heuristicScore)}")
                 if (!result.completed) append(" (search cut off by budget)")
             }
             Recommendation(i + 1, r.first, r.sequence, r.heuristicScore, lines, why)

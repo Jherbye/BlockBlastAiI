@@ -44,6 +44,25 @@ data class SearchResult(
 )
 
 /**
+ * Combo-first ranking. Each tier outweighs everything below it:
+ *  1. every piece still fits (EvalWeights.unplacedPiece),
+ *  2. the first move breaks a line,
+ *  3. more placements in the tray break lines (keeps the 3-move streak alive),
+ *  4. multi-line clears (lines squared),
+ *  5. clearing sooner rather than later,
+ *  6. board shape.
+ */
+private const val CLEAR_NOW = 1e10
+private const val CLEARING_MOVE = 1e8
+private const val MULTI_LINE = 1e6
+private const val EARLY_CLEAR = 1e4
+
+/** [piecesLeft] counts the piece being placed, so a larger value means an earlier move. */
+private fun comboValue(lines: Int, piecesLeft: Int): Double =
+    if (lines == 0) 0.0
+    else CLEARING_MOVE + MULTI_LINE * lines * lines + EARLY_CLEAR * piecesLeft * lines
+
+/**
  * Stage B baseline: exhaustive depth-first search over every ordering and placement of the visible pieces,
  * with no pruning; repeated positions are solved once (same results, less work).
  *
@@ -65,7 +84,7 @@ class BaselineSolver(
         return Run(board, pieces, budget, token).execute()
     }
 
-    private data class Key(val bits: Long, val remaining: Int, val lines: Int)
+    private data class Key(val bits: Long, val remaining: Int)
 
     private class Outcome(val value: Double, val moves: List<Move>)
 
@@ -94,8 +113,10 @@ class BaselineSolver(
                 for (pl in rules.legalPlacements(board, piece)) {
                     val r = rules.place(board, piece, pl.x, pl.y) ?: continue
                     val move = Move(i, piece, pl.x, pl.y, r.rowsCleared, r.colsCleared)
-                    val tail = dfs(r.board, rest, r.linesCleared)
-                    ranked.add(RankedMove(move, listOf(move) + tail.moves, tail.value))
+                    val tail = dfs(r.board, rest)
+                    val clearNow = if (r.linesCleared > 0) CLEAR_NOW else 0.0
+                    val value = clearNow + comboValue(r.linesCleared, pieces.size) + tail.value
+                    ranked.add(RankedMove(move, listOf(move) + tail.moves, value))
                 }
             }
             ranked.sortWith(
@@ -120,11 +141,11 @@ class BaselineSolver(
             return false
         }
 
-        private fun dfs(b: Board, remaining: List<Int>, lines: Int): Outcome {
+        private fun dfs(b: Board, remaining: List<Int>): Outcome {
             if (remaining.isEmpty() || shouldStop()) {
-                return Outcome(evaluator.evaluate(b, lines, 0), emptyList())
+                return Outcome(evaluator.evaluate(b, 0, 0), emptyList())
             }
-            val key = Key(b.bits, remaining.fold(0) { m, i -> m or (1 shl i) }, lines)
+            val key = Key(b.bits, remaining.fold(0) { m, i -> m or (1 shl i) })
             seen[key]?.let { return it }
             nodes++
             var best: Outcome? = null
@@ -139,15 +160,16 @@ class BaselineSolver(
                 for (pl in placements) {
                     val r = rules.place(b, piece, pl.x, pl.y) ?: continue
                     val move = Move(idx, piece, pl.x, pl.y, r.rowsCleared, r.colsCleared)
-                    val tail = dfs(r.board, rest, lines + r.linesCleared)
+                    val tail = dfs(r.board, rest)
+                    val value = comboValue(r.linesCleared, remaining.size) + tail.value
                     val current = best
-                    if (current == null || tail.value > current.value) {
-                        best = Outcome(tail.value, listOf(move) + tail.moves)
+                    if (current == null || value > current.value) {
+                        best = Outcome(value, listOf(move) + tail.moves)
                     }
                 }
             }
             // No remaining piece can be placed: genuine dead end, penalised per unplaced piece.
-            val outcome = best ?: Outcome(evaluator.evaluate(b, lines, remaining.size), emptyList())
+            val outcome = best ?: Outcome(evaluator.evaluate(b, 0, remaining.size), emptyList())
             if (!stopped) seen[key] = outcome // never keep a result from a cut-off branch
             return outcome
         }
