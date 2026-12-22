@@ -154,18 +154,24 @@ class BaselineSolver(
         }
 
         /** Placements that clear, then those that fill busy lines, so a cut-off search has seen the likely ones. */
-        private fun promisingFirst(b: Board, piece: Piece): List<Placement> =
-            rules.legalPlacements(b, piece).sortedByDescending { pl ->
-                val mask = piece.maskAt(pl.x, pl.y)
+        private fun promisingFirst(b: Board, piece: Piece): List<Placement> {
+            val placements = rules.legalPlacements(b, piece)
+            // Score each placement once, not again on every comparison of the sort.
+            val scores = IntArray(placements.size) { i ->
+                val mask = piece.maskAt(placements[i].x, placements[i].y)
                 val placed = b.bits or mask
                 var score = 0
-                for (line in Board.ROW_MASKS + Board.COL_MASKS) {
+                for (line in allLines) {
                     if ((line and mask) == 0L) continue
                     val filled = java.lang.Long.bitCount(placed and line)
                     score += if (filled == Board.SIZE) 1000 else filled
                 }
                 score
             }
+            return placements.indices.sortedByDescending { scores[it] }.map { placements[it] }
+        }
+
+        private val allLines: LongArray = Board.ROW_MASKS + Board.COL_MASKS
 
         private fun leafValue(b: Board, gap: Int): Double =
             leaves.getOrPut(Key(b.bits, 0, gap)) { SHAPE * evaluator.evaluate(b, 0, 0) + endValue(b, gap) }

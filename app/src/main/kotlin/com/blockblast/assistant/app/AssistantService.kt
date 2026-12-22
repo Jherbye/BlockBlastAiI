@@ -314,7 +314,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
         publishRecognition(result)
         when (val st = tracker.offer(result)) {
             is Stability.Verified -> { lostSince = 0L; onVerified(st.state) }
-            is Stability.Pending -> { scanDelayMs = 200L }
+            is Stability.Pending -> { scanDelayMs = 120L }
             is Stability.Rejected -> {
                 scanDelayMs = minOf(4000L, maxOf(900L, (scanDelayMs * 1.5).toLong()))
                 if (run == RunState.RUNNING) {
@@ -887,8 +887,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
         private const val CHANGE_MIN = 4
         private const val MESSAGE_COOLDOWN_MS = 1500L
         private const val RECOVERY_WINDOW_MS = 12_000L
-        private const val MIN_MOVE_GAP_MS = 700L
-        private const val SETTLE_AFTER_MOVE_MS = 700L
+        private const val MIN_MOVE_GAP_MS = 300L
+        private const val SETTLE_AFTER_MOVE_MS = 450L
         private const val MAX_DRAG_FAILURES = 6
         private const val DRAG_GAIN = 1.3f
         private const val LIFT_CELLS = 2.3f
@@ -897,10 +897,10 @@ class AssistantService : Service(), OverlayController.Callbacks {
         private const val ALIGN_CELLS = 0.4
         private const val WIGGLE_PX = 4f
         private const val WIGGLE_MS = 40L
-        private const val PRESS_MS = 120L
-        private const val APPROACH_MS = 250L
-        private const val HOVER_SETTLE_MS = 100L
-        private const val NUDGE_MS = 140L
-        private const val RELEASE_MS = 60L
+        private const val PRESS_MS = 70L
+        private const val APPROACH_MS = 150L
+        private const val HOVER_SETTLE_MS = 60L
+        private const val NUDGE_MS = 85L
+        private const val RELEASE_MS = 40L
     }
 }
