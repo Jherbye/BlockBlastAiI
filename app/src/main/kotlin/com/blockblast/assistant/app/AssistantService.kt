@@ -488,7 +488,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
             DragOutcome.CANCELLED -> {
                 pending = null
                 dragFailures++
-                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v6: $dragNote]")
+                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v7: $dragNote]")
                 else say("Could not line the piece up with its target; the drag was cancelled safely. Retrying.", Severity.WARNING)
                 return
             }
@@ -562,6 +562,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
         var fy = plan.toY
         if (!awaitStroke { cb -> svc.moveTo(fx, fy, APPROACH_MS, true, cb) }) return DragOutcome.FAILED
         val piece = rec.move.piece
+        val trayX = grab.x - (grab.cellX + 0.5f - piece.width / 2f) * trayCell.toFloat()
+        val trayY = grab.y - (grab.cellY + 0.5f - piece.height / 2f) * trayCell.toFloat()
         val wantX = g.left + (rec.move.x + piece.width / 2.0) * s
         val wantY = g.top + (rec.move.y + piece.height / 2.0) * s
         var aligned = false
@@ -572,9 +574,13 @@ class AssistantService : Service(), OverlayController.Callbacks {
             delay(HOVER_SETTLE_MS)
             val now = hoverFrame(svc, fx, fy) ?: continue // no frame yet: try again, do not give up
             val rgb = lastResult?.pieces?.pieces?.firstOrNull { it.piece == piece }?.rgb
-            val found = rgb?.let { DraggedPieceLocator.locateBlocks(before, now, piece, s, it, fx, fy) } ?: DraggedPieceLocator.locate(
-                before, now, piece, listOf(s, trayCell), fx, fy,
-                grab.x, grab.y, (0.8 * maxOf(piece.width, piece.height) * trayCell + trayCell).toFloat(), (6.0 * s).toFloat(),
+            // where the game should be drawing the piece for this finger position
+            val expX = trayX + DRAG_GAIN * (fx - grab.x)
+            val expY = trayY + DRAG_GAIN * (fy - grab.y) - LIFT_CELLS * s.toFloat()
+            val reach = (MAX_OFF_CELLS * s).toFloat()
+            val found = rgb?.let { DraggedPieceLocator.locateBlocks(before, now, piece, s, it, expX, expY, reach) } ?: DraggedPieceLocator.locate(
+                before, now, piece, listOf(s, trayCell), expX, expY,
+                grab.x, grab.y, (0.8 * maxOf(piece.width, piece.height) * trayCell + trayCell).toFloat(), reach,
             ) ?: run { dragNote = "piece not found"; null } ?: continue
             measured = true
             val errX = (wantX - found.centerX).toFloat()
@@ -836,6 +842,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
         private const val MAX_DRAG_FAILURES = 6
         private const val DRAG_GAIN = 1.3f
         private const val LIFT_CELLS = 2.3f
+        private const val MAX_OFF_CELLS = 1.75
         private const val NUDGE_GAIN = 0.7f
         private const val ALIGN_CELLS = 0.4
         private const val WIGGLE_PX = 4f

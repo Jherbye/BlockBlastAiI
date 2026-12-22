@@ -31,7 +31,9 @@ object DraggedPieceLocator {
      * size [s]. Every cell must also differ from [before], which rules out blocks already on the board. Unlike [locate]
      * it still works when the piece touches same-coloured blocks or an animation. [rgb] is the tray piece's colour.
      */
-    fun locateBlocks(before: PixelFrame, now: PixelFrame, piece: Piece, s: Double, rgb: DoubleArray, fingerX: Float, fingerY: Float): Found? {
+    fun locateBlocks(before: PixelFrame, now: PixelFrame, piece: Piece, s: Double, rgb: DoubleArray,
+        expectedX: Float, expectedY: Float, maxDistance: Float,
+    ): Found? {
         if (before.width != now.width || before.height != now.height) return null
         fun diff(a: Int, r: Int, g: Int, b: Int) = abs(((a shr 16) and 0xFF) - r) + abs(((a shr 8) and 0xFF) - g) + abs((a and 0xFF) - b)
         fun dist(a: Int, b: Int) = diff(a, (b shr 16) and 0xFF, (b shr 8) and 0xFF, b and 0xFF)
@@ -53,23 +55,28 @@ object DraggedPieceLocator {
                 if (t - b <= 30 || t <= m + 3 ||
                     dist(now.pixel(x - edge, y), mid) >= 120 || dist(now.pixel(x + edge, y), mid) >= 140
                 ) { good = false; break }
-                var changed = false
+                var changed = 0
                 for (dx in intArrayOf(-edge, 0, edge)) for (dy in intArrayOf(-bevel, 0, bevel)) {
-                    if (dist(before.pixel(x + dx, y + dy), now.pixel(x + dx, y + dy)) > 60) changed = true
+                    if (dist(before.pixel(x + dx, y + dy), now.pixel(x + dx, y + dy)) > 60) changed++
                 }
-                if (!changed) { good = false; break }
+                // most samples, not just one: a line-clear preview repaints neighbouring board blocks in the piece colour
+                if (changed < 5) { good = false; break }
             }
             if (!good) continue
             val group = groups.firstOrNull { abs(it[3] - left) < 0.3 * s && abs(it[4] - top) < 0.3 * s }
             if (group == null) groups.add(intArrayOf(left, top, 1, left, top))
             else { group[0] += left; group[1] += top; group[2]++ }
         }
-        val most = groups.maxOfOrNull { it[2] } ?: return null
         val w = (piece.width * s).toFloat()
         val h = (piece.height * s).toFloat()
-        return groups.filter { it[2] * 2 >= most }
-            .map { val l = it[0].toFloat() / it[2]; val t = it[1].toFloat() / it[2]; Found(l, t, l + w, t + h, s) }
-            .minByOrNull { hypot((it.centerX - fingerX).toDouble(), (it.centerY - fingerY).toDouble()) }
+        fun off(f: Found) = hypot((f.centerX - expectedX).toDouble(), (f.centerY - expectedY).toDouble())
+        // Drop implausible places BEFORE comparing hit counts: repainted board blocks can outscore the real piece.
+        val near = groups.map {
+            val l = it[0].toFloat() / it[2]; val top = it[1].toFloat() / it[2]
+            Found(l, top, l + w, top + h, s) to it[2]
+        }.filter { off(it.first) <= maxDistance }
+        val most = near.maxOfOrNull { it.second } ?: return null
+        return near.filter { it.second * 2 >= most }.map { it.first }.minByOrNull { off(it) }
     }
 
     fun locate(

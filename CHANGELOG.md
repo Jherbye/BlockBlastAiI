@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- v7: drag finder ignores line-clear preview repaints (needs most samples changed) and places far from where the finger should be drawing the piece.
 - Autoplay: closed-loop drop (hold, measure the dragged piece, nudge, release or cancel), DraggedPieceLocator, no foreground-package check, one re-check before declaring a mismatch, Events log.
 - Recognition: first-significant-gap decision line, structural checks, per-stage and per-piece confidence, board acceptance 0.9.
 - Persistent compact control panel with debounced status; Assist/Autoplay modes; AutoplayAccessibilityService; AutoplayPlanner; E-STOP.
