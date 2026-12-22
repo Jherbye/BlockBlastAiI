@@ -488,7 +488,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
             DragOutcome.CANCELLED -> {
                 pending = null
                 dragFailures++
-                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v4: $dragNote]")
+                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v5: $dragNote]")
                 else say("Could not line the piece up with its target; the drag was cancelled safely. Retrying.", Severity.WARNING)
                 return
             }
@@ -524,9 +524,15 @@ class AssistantService : Service(), OverlayController.Callbacks {
             }
         } ?: false
 
-    private suspend fun freshFrame(): PixelFrame? {
+    /**
+     * A screen frame taken while the finger is held down. Android only delivers a frame when the screen changes, so a
+     * piece that is held still may produce none. Wiggle the finger a few pixels to force a redraw.
+     */
+    private suspend fun hoverFrame(svc: AutoplayAccessibilityService, x: Float, y: Float): PixelFrame? {
         val cap = capturer ?: return null
         cap.drain()
+        if (!awaitStroke { cb -> svc.moveTo(x + WIGGLE_PX, y, WIGGLE_MS, true, cb) }) return null
+        if (!awaitStroke { cb -> svc.moveTo(x, y, WIGGLE_MS, true, cb) }) return null
         for (i in 0 until 8) {
             delay(100)
             cap.latestFrame()?.let { return it }
@@ -564,18 +570,18 @@ class AssistantService : Service(), OverlayController.Callbacks {
         for (iteration in 0 until 6) {
             if (emergency || run != RunState.RUNNING) return cancel()
             delay(HOVER_SETTLE_MS)
-            val now = freshFrame() ?: break
+            val now = hoverFrame(svc, fx, fy) ?: continue // no frame yet: try again, do not give up
             val rgb = lastResult?.pieces?.pieces?.firstOrNull { it.piece == piece }?.rgb
             val found = rgb?.let { DraggedPieceLocator.locateBlocks(before, now, piece, s, it, fx, fy) } ?: DraggedPieceLocator.locate(
                 before, now, piece, listOf(s, trayCell), fx, fy,
                 grab.x, grab.y, (0.8 * maxOf(piece.width, piece.height) * trayCell + trayCell).toFloat(), (6.0 * s).toFloat(),
-            ) ?: run { dragNote = "piece not found"; null } ?: break
+            ) ?: run { dragNote = "piece not found"; null } ?: continue
             measured = true
             val errX = (wantX - found.centerX).toFloat()
             val errY = (wantY - found.centerY).toFloat()
             dragNote = "off by ${errX.toInt()}, ${errY.toInt()} px"
             AssistantState.log("hover ${iteration + 1}: piece is (${errX.toInt()}, ${errY.toInt()}) px from its target")
-            if (kotlin.math.abs(errX) < 0.3 * s && kotlin.math.abs(errY) < 0.3 * s) { aligned = true; break }
+            if (kotlin.math.abs(errX) < ALIGN_CELLS * s && kotlin.math.abs(errY) < ALIGN_CELLS * s) { aligned = true; break }
             // damped: the game may move the piece faster than the finger, so a full correction overshoots
             fx += NUDGE_GAIN * errX
             fy += NUDGE_GAIN * errY
@@ -831,6 +837,9 @@ class AssistantService : Service(), OverlayController.Callbacks {
         private const val DRAG_GAIN = 1.3f
         private const val LIFT_CELLS = 2.3f
         private const val NUDGE_GAIN = 0.7f
+        private const val ALIGN_CELLS = 0.4
+        private const val WIGGLE_PX = 4f
+        private const val WIGGLE_MS = 60L
         private const val PRESS_MS = 160L
         private const val APPROACH_MS = 450L
         private const val HOVER_SETTLE_MS = 250L
