@@ -459,7 +459,20 @@ class AssistantService : Service(), OverlayController.Callbacks {
         if (grab == null) { say("Autoplay needs the piece positions: tap Scan once.", Severity.WARNING); scanMode = ScanMode.SCANNING; tracker.reset(); scanDelayMs = 200L; userConfirmed = false; return }
         val expected = AutoplayPlanner.expectedBoard(rules, Board.ofBits(state.boardBits), rec.move)
         if (expected == null) { attention("Autoplay stopped: the chosen move is not legal on the recognized board."); return }
-        val plan = AutoplayPlanner.plan(state.geometry, rec.move, grab, settings.dropOffsetX, settings.dropOffsetY)
+        // The game moves the piece DRAG_GAIN times as far as the finger and draws it LIFT_CELLS above that.
+        // So: piece centre = tray centre + DRAG_GAIN * finger movement - lift. Solve for where the finger must go.
+        val s = state.geometry.cellSize
+        val trayCell = lastResult?.pieces?.cellPx?.toFloat()?.takeIf { it > 0f } ?: (0.45f * s)
+        val shape = rec.move.piece
+        val trayX = grab.x - (grab.cellX + 0.5f - shape.width / 2f) * trayCell
+        val trayY = grab.y - (grab.cellY + 0.5f - shape.height / 2f) * trayCell
+        val wantX = state.geometry.left + (rec.move.x + shape.width / 2f) * s
+        val wantY = state.geometry.top + (rec.move.y + shape.height / 2f) * s
+        val plan = DragPlan(
+            grab.x, grab.y,
+            grab.x + (wantX - trayX) / DRAG_GAIN,
+            grab.y + (wantY - trayY + LIFT_CELLS * s) / DRAG_GAIN,
+        )
         if (!planInsideScreen(plan)) { attention("Autoplay stopped: the drag would leave the screen. Recalibrate the board (Cal)."); return }
         val clear = withContext(Dispatchers.Main) { overlay?.panelOverlaps(pathBounds(plan)) != true }
         if (!clear) { attention("Autoplay stopped: the control panel is in the way of the drag. Move the panel off the board/tray, then Resume."); return }
@@ -475,7 +488,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
             DragOutcome.CANCELLED -> {
                 pending = null
                 dragFailures++
-                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v3: $dragNote]")
+                if (dragFailures >= MAX_DRAG_FAILURES) attention("Autoplay stopped: the dragged piece could not be found or lined up with its target repeatedly (cancelled safely each time). [v4: $dragNote]")
                 else say("Could not line the piece up with its target; the drag was cancelled safely. Retrying.", Severity.WARNING)
                 return
             }
@@ -534,7 +547,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
         val s = g.cellSize.toDouble()
         val trayCell = lastResult?.pieces?.cellPx?.takeIf { it > 0.0 } ?: (0.5 * s)
         suspend fun cancel(): DragOutcome {
-            awaitStroke { cb -> svc.moveTo(grab.x, grab.y, 300L, false, cb) }
+            val low = minOf(grab.y + 2.1f * s.toFloat(), displayInfo().second - 150f)
+            awaitStroke { cb -> svc.moveTo(grab.x, low, 300L, false, cb) }
             return DragOutcome.CANCELLED
         }
         if (!awaitStroke { cb -> svc.begin(grab.x, grab.y, PRESS_MS, cb) }) return DragOutcome.FAILED
@@ -571,9 +585,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
             AssistantState.log(if (measured) "could not line the piece up with the target" else "dragged piece not found on screen")
             return cancel()
         }
-        settings.dropOffsetX += fx - plan.toX
-        settings.dropOffsetY += fy - plan.toY
-        AssistantState.log("aligned; drop offset now (${settings.dropOffsetX.toInt()}, ${settings.dropOffsetY.toInt()}) px; releasing")
+        AssistantState.log("aligned; releasing")
         return if (awaitStroke { cb -> svc.moveTo(fx, fy, RELEASE_MS, false, cb) }) DragOutcome.RELEASED else DragOutcome.FAILED
     }
 
@@ -816,6 +828,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
         private const val MIN_MOVE_GAP_MS = 700L
         private const val SETTLE_AFTER_MOVE_MS = 1300L
         private const val MAX_DRAG_FAILURES = 6
+        private const val DRAG_GAIN = 1.3f
+        private const val LIFT_CELLS = 2.3f
         private const val NUDGE_GAIN = 0.7f
         private const val PRESS_MS = 160L
         private const val APPROACH_MS = 450L
