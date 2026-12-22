@@ -27,7 +27,7 @@ object DraggedPieceLocator {
     private const val CHANGE_THRESHOLD = 70
 
     /**
-     * Finds the dragged piece by the look of its blocks (piece colour, light top bevel, dark bottom bevel) at board cell
+     * Finds the dragged piece by the look of its blocks (piece colour, light top bevel, darker lower part (the drag glow lightens the bottom edge)) at board cell
      * size [s]. Every cell must also differ from [before], which rules out blocks already on the board. Unlike [locate]
      * it still works when the piece touches same-coloured blocks or an animation. [rgb] is the tray piece's colour.
      */
@@ -50,7 +50,7 @@ object DraggedPieceLocator {
                 val m = now.luma(x, y)
                 val t = now.luma(x, y - bevel)
                 val b = now.luma(x, y + bevel)
-                if (t - b <= 30 || t <= m + 3 || b >= m - 8 ||
+                if (t - b <= 30 || t <= m + 3 ||
                     dist(now.pixel(x - edge, y), mid) >= 120 || dist(now.pixel(x + edge, y), mid) >= 140
                 ) { good = false; break }
                 var changed = false
