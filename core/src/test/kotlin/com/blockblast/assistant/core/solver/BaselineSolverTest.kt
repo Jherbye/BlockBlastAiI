@@ -97,4 +97,11 @@ class BaselineSolverTest {
         val best = solver.search(board, listOf(vertical), deterministic).ranked.first()
         assertTrue(best.first.rowsCleared + best.first.colsCleared >= 2)
     }
+
+    @Test fun holdsAClearWhenClearingNowWouldEndTheTrayOnTheEdge() {
+        val board = Board.fromRows("######..", *Array(7) { "........" })
+        val best = solver.search(board, listOf(domino, dot, dot), deterministic).ranked.first()
+        assertEquals(0, best.first.rowsCleared + best.first.colsCleared)
+        assertTrue(best.sequence.any { it.rowsCleared > 0 })
+    }
 }

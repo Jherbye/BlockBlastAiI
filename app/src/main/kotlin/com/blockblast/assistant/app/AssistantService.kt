@@ -124,6 +124,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
     private var lastMoveAt = 0L
     private var dragFailures = 0
     private var planned: Recommendation? = null // rest of the sequence from the last search, not yet placed
+    private var sinceClear = 0 // placements since the last line clear (the combo window)
+    private var streakState: VerifiedState? = null // last state the streak was counted from
     private var plannedBoard = 0L // the board it expects to start from
     private var aimDx = 0f // finger correction that lined up the last drop; the next drag starts from it
     private var aimDy = 0f
@@ -386,6 +388,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
             if (recheck) { tracker.reset(); scanMode = ScanMode.SCANNING; scanDelayMs = 1200L; verified = state; return }
             pending = null
         }
+        trackStreak(state)
         scanMode = ScanMode.WATCHING
         verified = state
         changeStart = 0L; stableTicks = 0
@@ -394,6 +397,22 @@ class AssistantService : Service(), OverlayController.Callbacks {
         AssistantState.update { it.copy(lastTransition = "state verified; searching") }
         say("Board verified. Searching moves...")
         startSolve(state)
+    }
+
+    /** Works out whether the piece placed since the last reading broke a line. Unexplained changes leave the count alone. */
+    private fun trackStreak(now: VerifiedState) {
+        val before = streakState
+        streakState = now
+        if (now.boardBits == 0L) { sinceClear = 0; return }
+        if (before == null || before.boardBits == now.boardBits) return
+        val board = Board.ofBits(before.boardBits)
+        val observed = Board.ofBits(now.boardBits)
+        for (piece in before.pieces) {
+            val at = AutoplayPlanner.explainPlacement(rules, board, piece, observed) ?: continue
+            val lines = rules.place(board, piece, at.x, at.y)?.linesCleared ?: continue
+            sinceClear = if (lines > 0) 0 else sinceClear + 1
+            return
+        }
     }
 
     /** Autoplay: carry on with the already planned moves if the board and the remaining pieces are exactly as predicted. */
@@ -421,8 +440,9 @@ class AssistantService : Service(), OverlayController.Callbacks {
         solveToken = token
         val board = Board.ofBits(state.boardBits)
         val budget = SearchBudget(maxNodes = 200_000L, maxMillis = settings.searchMillis.toLong())
+        val gap = sinceClear
         solveJob = scope.launch(Dispatchers.Default) {
-            val result = solver.search(board, state.pieces, budget, token)
+            val result = solver.search(board, state.pieces, budget, token, gap)
             if (token.isCancelled) return@launch
             withContext(logic) { if (solveToken === token) onSolved(result) }
         }

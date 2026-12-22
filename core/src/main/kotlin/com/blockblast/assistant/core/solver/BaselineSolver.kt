@@ -46,21 +46,29 @@ data class SearchResult(
 /**
  * Combo-first ranking. Each tier outweighs everything below it:
  *  1. every piece still fits (EvalWeights.unplacedPiece),
- *  2. the first move breaks a line,
- *  3. more placements in the tray break lines (keeps the 3-move streak alive),
- *  4. multi-line clears (lines squared),
- *  5. clearing sooner rather than later,
- *  6. board shape.
+ *  2. the streak never reaches [STREAK_LIMIT] placements without a clear,
+ *  3. the tray does not end with only one placement left to save the streak,
+ *  4. the first move breaks a line,
+ *  5. rows/columns are left nearly full for the next tray,
+ *  6. multi-line clears,
+ *  7. board shape.
  */
-private const val CLEAR_NOW = 1e10
-private const val CLEARING_MOVE = 1e8
-private const val MULTI_LINE = 1e6
-private const val EARLY_CLEAR = 1e4
+private const val STREAK_LIMIT = 3
+private const val BROKEN = -1e11
+private const val ON_THE_EDGE = -1e10
+private const val CLEAR_NOW = 1e9
+private const val READY_LINE = 1e6
+private const val MULTI_LINE = 1e4
 
-/** [piecesLeft] counts the piece being placed, so a larger value means an earlier move. */
-private fun comboValue(lines: Int, piecesLeft: Int): Double =
-    if (lines == 0) 0.0
-    else CLEARING_MOVE + MULTI_LINE * lines * lines + EARLY_CLEAR * piecesLeft * lines
+private fun gapAfter(gap: Int, lines: Int): Int = if (lines > 0) 0 else minOf(gap + 1, STREAK_LIMIT)
+
+private fun moveValue(gap: Int, lines: Int): Double =
+    (if (lines == 0 && gap == STREAK_LIMIT - 1) BROKEN else 0.0) + MULTI_LINE * lines * lines
+
+private fun endValue(board: Board, gap: Int): Double {
+    val ready = (Board.ROW_MASKS + Board.COL_MASKS).count { java.lang.Long.bitCount(board.bits and it) >= 6 }
+    return (if (gap >= STREAK_LIMIT - 1) ON_THE_EDGE else 0.0) + READY_LINE * minOf(ready, 3)
+}
 
 /**
  * Stage B baseline: exhaustive depth-first search over every ordering and placement of the visible pieces,
@@ -79,12 +87,14 @@ class BaselineSolver(
         pieces: List<Piece>,
         budget: SearchBudget = SearchBudget(),
         token: CancellationToken = CancellationToken(),
+        /** Placements made since the last line clear, carried over from earlier trays. */
+        sinceClear: Int = 0,
     ): SearchResult {
         require(pieces.isNotEmpty()) { "At least one piece is required" }
-        return Run(board, pieces, budget, token).execute()
+        return Run(board, pieces, budget, token, sinceClear.coerceIn(0, STREAK_LIMIT)).execute()
     }
 
-    private data class Key(val bits: Long, val remaining: Int)
+    private data class Key(val bits: Long, val remaining: Int, val gap: Int)
 
     private class Outcome(val value: Double, val moves: List<Move>)
 
@@ -93,6 +103,7 @@ class BaselineSolver(
         private val pieces: List<Piece>,
         private val budget: SearchBudget,
         private val token: CancellationToken,
+        private val startGap: Int,
     ) {
         private var nodes = 0L
         private var stopped = false
@@ -113,9 +124,9 @@ class BaselineSolver(
                 for (pl in rules.legalPlacements(board, piece)) {
                     val r = rules.place(board, piece, pl.x, pl.y) ?: continue
                     val move = Move(i, piece, pl.x, pl.y, r.rowsCleared, r.colsCleared)
-                    val tail = dfs(r.board, rest)
+                    val tail = dfs(r.board, rest, gapAfter(startGap, r.linesCleared))
                     val clearNow = if (r.linesCleared > 0) CLEAR_NOW else 0.0
-                    val value = clearNow + comboValue(r.linesCleared, pieces.size) + tail.value
+                    val value = clearNow + moveValue(startGap, r.linesCleared) + tail.value
                     ranked.add(RankedMove(move, listOf(move) + tail.moves, value))
                 }
             }
@@ -141,11 +152,11 @@ class BaselineSolver(
             return false
         }
 
-        private fun dfs(b: Board, remaining: List<Int>): Outcome {
+        private fun dfs(b: Board, remaining: List<Int>, gap: Int): Outcome {
             if (remaining.isEmpty() || shouldStop()) {
-                return Outcome(evaluator.evaluate(b, 0, 0), emptyList())
+                return Outcome(evaluator.evaluate(b, 0, 0) + endValue(b, gap), emptyList())
             }
-            val key = Key(b.bits, remaining.fold(0) { m, i -> m or (1 shl i) })
+            val key = Key(b.bits, remaining.fold(0) { m, i -> m or (1 shl i) }, gap)
             seen[key]?.let { return it }
             nodes++
             var best: Outcome? = null
@@ -160,8 +171,8 @@ class BaselineSolver(
                 for (pl in placements) {
                     val r = rules.place(b, piece, pl.x, pl.y) ?: continue
                     val move = Move(idx, piece, pl.x, pl.y, r.rowsCleared, r.colsCleared)
-                    val tail = dfs(r.board, rest)
-                    val value = comboValue(r.linesCleared, remaining.size) + tail.value
+                    val tail = dfs(r.board, rest, gapAfter(gap, r.linesCleared))
+                    val value = moveValue(gap, r.linesCleared) + tail.value
                     val current = best
                     if (current == null || value > current.value) {
                         best = Outcome(value, listOf(move) + tail.moves)
@@ -169,7 +180,7 @@ class BaselineSolver(
                 }
             }
             // No remaining piece can be placed: genuine dead end, penalised per unplaced piece.
-            val outcome = best ?: Outcome(evaluator.evaluate(b, 0, remaining.size), emptyList())
+            val outcome = best ?: Outcome(evaluator.evaluate(b, 0, remaining.size) + endValue(b, gap), emptyList())
             if (!stopped) seen[key] = outcome // never keep a result from a cut-off branch
             return outcome
         }
