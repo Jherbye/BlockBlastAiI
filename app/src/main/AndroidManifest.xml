@@ -11,6 +11,7 @@
          Android Settings, and which is used only while Autoplay mode is running. Assist mode never uses it. -->
 
     <application
+        android:name=".app.AssistantApp"
         android:allowBackup="false"
         android:label="@string/app_name"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">

@@ -60,6 +60,12 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
         root.addView(Button(this).apply {
+            text = "Keep Autoplay alive: open App info, then set Battery to Unrestricted"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+        })
+        root.addView(Button(this).apply {
             text = "1. Grant overlay permission"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -143,7 +149,8 @@ class MainActivity : Activity() {
 
     private fun render(s: Snapshot) {
         overlayStatus.text = "Overlay permission: " + (if (Settings.canDrawOverlays(this)) "granted" else "NOT granted") +
-            "\nAutoplay input service: " + (if (AutoplayAccessibilityService.isEnabled) "enabled" else "not enabled (Assist mode works without it)")
+            "\nAutoplay input service: " + (if (AutoplayAccessibilityService.isEnabled) "enabled" else "not enabled (Assist mode works without it)") +
+            CrashLog.report(this).let { if (it.isEmpty()) "" else "\n\n$it" }
         runStatus.text = (if (s.running) "Running: " else "Not running: ") + s.status
         if (!settings.showDiagnostics) {
             diagnostics.text = ""

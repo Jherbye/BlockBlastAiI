@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- v12: autoplay runs the planned set with one confirming look between drops instead of a full rescan. Uncompiled.
 - v11: faster autoplay (shorter press, drag, settle and scan waits) and cheaper move ordering in the solver. Uncompiled.
 - v10: combo-only solver. Scores whether likely next shapes can keep the combo going, no longer forces an immediate clear, and ranks unfinished search branches below checked ones. Uncompiled.
 - v9: autoplay searches once per set of blocks and follows that plan while the board and pieces match the prediction.

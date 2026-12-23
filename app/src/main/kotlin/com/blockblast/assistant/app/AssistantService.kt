@@ -44,6 +44,7 @@ import com.blockblast.assistant.core.vision.Stability
 import com.blockblast.assistant.core.vision.StableStateTracker
 import com.blockblast.assistant.core.vision.VerifiedState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,7 +77,9 @@ class AssistantService : Service(), OverlayController.Callbacks {
 
     private val executor = Executors.newSingleThreadExecutor()
     private val logic = executor.asCoroutineDispatcher()
-    private val scope = CoroutineScope(SupervisorJob() + logic)
+    /** An error in any background task must not kill the process: that would take the accessibility service with it. */
+    private val errors = CoroutineExceptionHandler { _, e -> recover(e) }
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + logic + errors)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rules = RulesEngine()
 
@@ -137,6 +140,16 @@ class AssistantService : Service(), OverlayController.Callbacks {
     @Volatile private var highlightsEnabled = true
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun recover(e: Throwable) {
+        CrashLog.record(this, e)
+        AssistantState.update { it.copy(lastError = "${e.javaClass.simpleName}: ${e.message}") }
+        scope.launch {
+            tracker.reset(); scanMode = ScanMode.SCANNING; scanDelayMs = 1500L
+            if (run == RunState.RUNNING) attention("Autoplay stopped after an internal error: ${e.message}")
+            if (loopJob?.isActive != true) loopJob = scope.launch { runLoop() }
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -290,11 +303,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
         return FloatRect(g.left, g.top, g.right, g.bottom + 6.2f * s)
     }
 
-    /** Hide our highlight window (and the panel only if it covers the game), grab an untouched frame, restore, recognize. */
-    private suspend fun cleanScan() {
-        val cap = capturer ?: return
-        val ov = overlay ?: return
-        val region = gameRegion()
+    /** One frame with our highlight window hidden. */
+    private suspend fun grabClean(cap: ScreenCapturer, ov: OverlayController, region: FloatRect?): PixelFrame? {
         cap.invalidate()
         withContext(Dispatchers.Main) { ov.setCaptureHidden(true, region) }
         var frame: PixelFrame? = null
@@ -305,6 +315,46 @@ class AssistantService : Service(), OverlayController.Callbacks {
             delay(100)
         }
         withContext(Dispatchers.Main) { ov.setCaptureHidden(false, region) }
+        return frame
+    }
+
+    /**
+     * Mid-set shortcut: one quick look to confirm the drop, then go straight to the next planned move without waiting
+     * for two matching scans. False hands over to the normal scan (last piece, or anything unexpected).
+     */
+    private suspend fun continuePlan(state: VerifiedState, moved: Int): Boolean {
+        val pm = pending ?: return false
+        if (planned == null || state.pieces.size < 2 || emergency || run != RunState.RUNNING) return false
+        val cap = capturer ?: return false
+        val ov = overlay ?: return false
+        val frame = grabClean(cap, ov, gameRegion()) ?: return false
+        pipeline.emptyLook = settings.emptyLook
+        val manual = settings.manualGeometry(frame.width, frame.height)
+        val result = withContext(Dispatchers.Default) { pipeline.recognize(frame, manual) }
+        if (!result.ok || result.board?.bits != pm.expected.bits) return false
+        val next = state.copy(
+            boardBits = pm.expected.bits,
+            pieces = state.pieces.filterIndexed { i, _ -> i != moved },
+            slots = state.slots.filterIndexed { i, _ -> i != moved },
+            grabs = state.grabs.filterIndexed { i, _ -> i != moved },
+        )
+        lastResult = result
+        lastFrame = frame
+        verifyMove(pm, next)
+        pending = null
+        trackStreak(next)
+        verified = next
+        baseline = null
+        changeStart = 0L; stableTicks = 0
+        return usePlan(next)
+    }
+
+    /** Hide our highlight window (and the panel only if it covers the game), grab an untouched frame, restore, recognize. */
+    private suspend fun cleanScan() {
+        val cap = capturer ?: return
+        val ov = overlay ?: return
+        val region = gameRegion()
+        val frame = grabClean(cap, ov, region)
         if (frame == null) { say("Waiting for the first screen frame..."); return }
         pipeline.emptyLook = settings.emptyLook
         val manual = settings.manualGeometry(frame.width, frame.height)
@@ -549,6 +599,7 @@ class AssistantService : Service(), OverlayController.Callbacks {
             }
         }
         delay(SETTLE_AFTER_MOVE_MS) // let the game finish its animation before reading it again
+        if (continuePlan(state, rec.move.pieceIndex)) return
         tracker.reset()
         scanMode = ScanMode.SCANNING
         scanDelayMs = 100L
