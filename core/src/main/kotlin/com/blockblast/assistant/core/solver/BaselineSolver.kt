@@ -56,7 +56,8 @@ data class SearchResult(
  */
 private const val STREAK_LIMIT = 3
 private const val BROKEN = -1e11
-private const val PER_CLEAR = 2.5e9
+/** Larger than every board-quality term together (at most about 6.5e9), so a clear always beats a tidier board. */
+private const val PER_CLEAR = 2e10
 private const val PER_EXTRA_LINE = 3e7
 private const val KEEP_GOING = 3e9
 private const val ROOM = 2e9
