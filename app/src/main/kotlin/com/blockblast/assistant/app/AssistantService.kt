@@ -233,6 +233,8 @@ class AssistantService : Service(), OverlayController.Callbacks {
      * panel flicker; an escalation to a higher severity applies immediately.
      */
     private suspend fun say(text: String, sev: Severity = Severity.INFO) {
+        // the reason Autoplay stopped stays on screen until the user acts (scans keep running and would overwrite it)
+        if (run == RunState.NEEDS_ATTENTION && sev != Severity.ERROR) { pendingMessage = null; return }
         if (text == panel.message && sev == panel.severity) { pendingMessage = null; return }
         val now = SystemClock.elapsedRealtime()
         if (now - lastMessageAt < MESSAGE_COOLDOWN_MS && sev.ordinal <= panel.severity.ordinal) {
@@ -486,6 +488,9 @@ class AssistantService : Service(), OverlayController.Callbacks {
 
     private fun startSolve(state: VerifiedState) {
         solveToken?.cancel(); solveJob?.cancel()
+        // drop the moves of the previous board: Autoplay must not play one while this search is still running
+        recs = emptyList()
+        recIndex = 0
         val token = CancellationToken()
         solveToken = token
         val board = Board.ofBits(state.boardBits)
@@ -580,7 +585,21 @@ class AssistantService : Service(), OverlayController.Callbacks {
         say("Autoplay: moving piece ${rec.move.pieceIndex + 1} to column ${rec.move.x + 1}, row ${rec.move.y + 1}...")
         withContext(Dispatchers.Main) { overlay?.clearHighlights() }
         if (emergency) { pending = null; return }
-        when (closedLoopDrag(state, rec, grab, plan)) {
+        // The game draws the dragged piece well above the finger, so the panel can cover it even when it is clear of the
+        // finger path. Hide the panel for this drag if it is anywhere near where the piece has to land.
+        val margin = MAX_OFF_CELLS.toFloat() * s
+        val landing = FloatRect(
+            state.geometry.left + rec.move.x * s - margin, state.geometry.top + rec.move.y * s - margin,
+            state.geometry.left + (rec.move.x + shape.width) * s + margin, state.geometry.top + (rec.move.y + shape.height) * s + margin,
+        )
+        withContext(Dispatchers.Main) { overlay?.setCaptureHidden(true, landing) }
+        val outcome = try {
+            delay(HIDE_SETTLE_MS)
+            closedLoopDrag(state, rec, grab, plan)
+        } finally {
+            mainHandler.post { overlay?.setCaptureHidden(false, landing) }
+        }
+        when (outcome) {
             DragOutcome.RELEASED -> dragFailures = 0
             DragOutcome.CANCELLED -> {
                 pending = null
