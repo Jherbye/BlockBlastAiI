@@ -18,6 +18,10 @@ object ClassicLayout {
     private const val TRAY_Y = 1819
     private val SLOT_X = intArrayOf(225, 540, 855)
 
+    // rows just above and below the tray that no piece reaches: the real background behind each column
+    private val BG_ABOVE = intArrayOf(1636, 1642, 1648, 1654, 1660)
+    private val BG_BELOW = intArrayOf(1988, 1994, 2000, 2006, 2012)
+
     fun read(frame: PixelFrame): RecognitionResult? {
         if (frame.width != 1080 || frame.height != 2400) return null
         // the light gear button is on every game screen, is dimmed by dialogs and is not under the assistant panel
@@ -55,17 +59,31 @@ object ClassicLayout {
 
     private fun readSlot(f: PixelFrame, slot: Int, out: MutableList<DetectedPiece>, doubtful: MutableList<Int>) {
         val cx = SLOT_X[slot]
-        // foreground = differs from the row's background and is not just the darker drop shadow
+        // Background is sampled per column, not from the screen edge: the combo-streak side glow changes colour and
+        // strength across the screen, so the edge says nothing about what is behind a piece.
+        fun sample(x: Int, rows: IntArray): Int {
+            fun median(channel: (Int) -> Int) = rows.map { channel(f.pixel(x, it)) }.sorted()[rows.size / 2]
+            return Px.rgb(median { Px.r(it) }, median { Px.g(it) }, median { Px.b(it) })
+        }
+        val left = cx - 150
+        val above = IntArray(301) { sample(left + it, BG_ABOVE) }
+        val below = IntArray(301) { sample(left + it, BG_BELOW) }
+
+        // foreground = differs from the background and is not just the darker drop shadow
         fun fg(x: Int, y: Int): Boolean {
             val p = f.pixel(x, y)
-            val bg = f.pixel(15, y)
+            val a = above[x - left]
+            val b = below[x - left]
+            val t = ((y - BG_ABOVE[2]).toFloat() / (BG_BELOW[2] - BG_ABOVE[2])).coerceIn(0f, 1f)
+            fun mix(u: Int, v: Int) = (u + (v - u) * t).toInt()
+            val bg = Px.rgb(mix(Px.r(a), Px.r(b)), mix(Px.g(a), Px.g(b)), mix(Px.b(a), Px.b(b)))
             val shadow = Px.r(p) <= Px.r(bg) + 6 && Px.g(p) <= Px.g(bg) + 6 && Px.b(p) <= Px.b(bg) + 6
             return dist(p, bg) > 40 && !shadow
         }
         val xs = (cx - 150)..(cx + 150) step 2
         val ys = 1668..1972 step 2
-        val cols = xs.filter { x -> ys.count { y -> fg(x, y) } >= 6 }
-        val rows = ys.filter { y -> xs.count { x -> fg(x, y) } >= 6 }
+        val cols = longestRun(xs.filter { x -> ys.count { y -> fg(x, y) } >= 6 })
+        val rows = longestRun(ys.filter { y -> xs.count { x -> fg(x, y) } >= 6 })
         if (cols.isEmpty() || rows.isEmpty()) return // used slot
         val w = cols.last() - cols.first() + 2
         val h = rows.last() - rows.first() + 2
@@ -101,6 +119,17 @@ object ClassicLayout {
                 PieceGrab(g.x, g.y, sx(g.x).toFloat(), sy(g.y).toFloat()),
             ),
         )
+    }
+
+    /** Longest unbroken stretch of 2px samples. Drops sparkles; anything under 30px is too small to be a piece. */
+    private fun longestRun(v: List<Int>): List<Int> {
+        var best = emptyList<Int>()
+        var start = 0
+        for (i in v.indices) {
+            if (i > 0 && v[i] - v[i - 1] != 2) start = i
+            if (i - start + 1 > best.size) best = v.subList(start, i + 1)
+        }
+        return if (best.size * 2 >= 30) best else emptyList()
     }
 
     private fun px(cells: Float): Int = (LEFT + cells * CELL).toInt()
