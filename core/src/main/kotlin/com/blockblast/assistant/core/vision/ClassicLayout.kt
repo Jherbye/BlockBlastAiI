@@ -77,7 +77,9 @@ object ClassicLayout {
             val t = ((y - BG_ABOVE[2]).toFloat() / (BG_BELOW[2] - BG_ABOVE[2])).coerceIn(0f, 1f)
             fun mix(u: Int, v: Int) = (u + (v - u) * t).toInt()
             val bg = Px.rgb(mix(Px.r(a), Px.r(b)), mix(Px.g(a), Px.g(b)), mix(Px.b(a), Px.b(b)))
-            val shadow = Px.r(p) <= Px.r(bg) + 6 && Px.g(p) <= Px.g(bg) + 6 && Px.b(p) <= Px.b(bg) + 6
+            // a shadow is only slightly darker than the background; the dark edges of green or blue blocks are far darker
+            fun shaded(u: Int, v: Int) = u <= v + 6 && u >= v * 6 / 10
+            val shadow = shaded(Px.r(p), Px.r(bg)) && shaded(Px.g(p), Px.g(bg)) && shaded(Px.b(p), Px.b(bg))
             return dist(p, bg) > 40 && !shadow
         }
         val xs = (cx - 150)..(cx + 150) step 2
@@ -121,12 +123,12 @@ object ClassicLayout {
         )
     }
 
-    /** Longest unbroken stretch of 2px samples. Drops sparkles; anything under 30px is too small to be a piece. */
+    /** Longest stretch of samples, allowing gaps up to 8px (the seams between blocks). Drops sparkles; anything under 30px is too small to be a piece. */
     private fun longestRun(v: List<Int>): List<Int> {
         var best = emptyList<Int>()
         var start = 0
         for (i in v.indices) {
-            if (i > 0 && v[i] - v[i - 1] != 2) start = i
+            if (i > 0 && v[i] - v[i - 1] > 8) start = i
             if (i - start + 1 > best.size) best = v.subList(start, i + 1)
         }
         return if (best.size * 2 >= 30) best else emptyList()
