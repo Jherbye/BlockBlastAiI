@@ -60,7 +60,7 @@ object DraggedPieceLocator {
                 val t = now.luma(x, y - bevel)
                 val b = now.luma(x, y + bevel)
                 if (t - b <= 30 || t <= m + 3 ||
-                    dist(now.pixel(x - edge, y), mid) >= 120 || dist(now.pixel(x + edge, y), mid) >= 140
+                    dist(now.pixel(x - edge, y), mid) >= 200 || dist(now.pixel(x + edge, y), mid) >= 200
                 ) { good = false; break }
                 var changed = 0
                 for (dx in intArrayOf(-edge, 0, edge)) for (dy in intArrayOf(-bevel, 0, bevel)) {
